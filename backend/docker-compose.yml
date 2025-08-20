@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  research-paper-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - FAISS_INDEX_PATH=embeddings/research_papers.index
+      - FAISS_METADATA_PATH=embeddings/metadata.json
+      - TEMP_DIR=temp
+      - OUTPUT_DIR=outputs
+    volumes:
+      - ./embeddings:/app/embeddings
+      - ./outputs:/app/outputs
+      - ./temp:/app/temp
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Optional: Add a reverse proxy
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf
+    depends_on:
+      - research-paper-api
+    restart: unless-stopped
