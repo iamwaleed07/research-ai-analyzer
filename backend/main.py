@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 import logging
 from datetime import datetime
+import time
 
 # Import our custom modules
 from services.pdf_processor import PDFProcessor
@@ -55,6 +56,10 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
     """
     Process multiple PDF research papers and generate individual APPRAISE-AI scoring Excel files
     """
+    # Start timing the entire process
+    start_time = time.time()
+    logger.info(f"Starting processing of {len(files)} papers at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    
     try:
         # Validate files
         for file in files:
@@ -69,8 +74,10 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
         
         results = []
         download_urls = []
+        paper_processing_times = []
         
         for i, file in enumerate(files):
+            paper_start_time = time.time()
             logger.info(f"Processing file {i+1}/{len(files)}: {file.filename}")
             
             # Save uploaded file temporarily
@@ -81,6 +88,17 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
             # Process single PDF
             paper_result = await process_single_paper(str(temp_file_path), file.filename)
             results.append(paper_result)
+            
+            # Calculate processing time for this paper
+            paper_end_time = time.time()
+            paper_processing_time = paper_end_time - paper_start_time
+            paper_processing_times.append({
+                "filename": file.filename,
+                "processing_time_seconds": round(paper_processing_time, 2),
+                "processing_time_minutes": round(paper_processing_time / 60, 2)
+            })
+            
+            logger.info(f"Completed processing {file.filename} in {paper_processing_time:.2f} seconds")
             
             # Generate individual Excel file for this paper
             safe_filename = Path(file.filename).stem.replace(' ', '_').replace('-', '_')[:50]
@@ -96,10 +114,16 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
                 "download_url": f"/download/{excel_filename}"
             })
         
-        # Also create a combined summary Excel file
+        # Create combined summary Excel file
+        excel_start_time = time.time()
+        logger.info("Creating combined summary Excel file...")
+        
         combined_excel_filename = f"APPRAISE_AI_Combined_Summary_{timestamp}.xlsx"
         combined_excel_path = output_dir / combined_excel_filename
         excel_service.create_appraise_ai_excel(results, str(combined_excel_path))
+        
+        excel_end_time = time.time()
+        excel_processing_time = excel_end_time - excel_start_time
         
         download_urls.append({
             "paper": "Combined Summary",
@@ -109,6 +133,15 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
         
         # Cleanup temporary files
         shutil.rmtree(temp_dir)
+        
+        # Calculate total processing time
+        end_time = time.time()
+        total_processing_time = end_time - start_time
+        
+        # Calculate average processing time per paper
+        avg_processing_time = total_processing_time / len(files) if files else 0
+        
+        logger.info(f"Completed processing all {len(files)} papers in {total_processing_time:.2f} seconds ({total_processing_time/60:.2f} minutes)")
         
         return {
             "message": f"Successfully processed {len(files)} papers with APPRAISE-AI scoring",
@@ -120,32 +153,54 @@ async def process_research_papers(files: List[UploadFile] = File(...)):
                 } for r in results
             ],
             "download_files": download_urls,
-            "processing_timestamp": timestamp
+            "processing_timestamp": timestamp,
+            "timing_information": {
+                "total_processing_time_seconds": round(total_processing_time, 2),
+                "total_processing_time_minutes": round(total_processing_time / 60, 2),
+                "total_processing_time_formatted": f"{int(total_processing_time // 60)}m {int(total_processing_time % 60)}s",
+                "average_processing_time_per_paper_seconds": round(avg_processing_time, 2),
+                "average_processing_time_per_paper_minutes": round(avg_processing_time / 60, 2),
+                "excel_generation_time_seconds": round(excel_processing_time, 2),
+                "number_of_papers_processed": len(files),
+                "processing_started_at": datetime.fromtimestamp(start_time).strftime('%Y-%m-%d %H:%M:%S'),
+                "processing_completed_at": datetime.fromtimestamp(end_time).strftime('%Y-%m-%d %H:%M:%S')
+            },
+            "individual_paper_times": paper_processing_times
         }
         
     except Exception as e:
-        logger.error(f"Error processing papers: {str(e)}")
+        end_time = time.time()
+        total_processing_time = end_time - start_time
+        logger.error(f"Error processing papers after {total_processing_time:.2f} seconds: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
 
 async def process_single_paper(file_path: str, filename: str) -> Dict[str, Any]:
     """Process a single research paper with APPRAISE-AI scoring"""
     
+    paper_start_time = time.time()
+    
     try:
         # Extract text from PDF
+        text_extraction_start = time.time()
         logger.info(f"Extracting text from {filename}")
         text_content = pdf_processor.extract_text(file_path)
+        text_extraction_time = time.time() - text_extraction_start
         
         # Create embeddings and store in FAISS
+        embedding_start = time.time()
         logger.info(f"Creating embeddings for {filename}")
         try:
             embedding_id = await embedding_service.create_and_store_embedding(text_content, filename)
         except Exception as e:
             logger.warning(f"Embedding creation failed for {filename}: {str(e)}")
             embedding_id = None
+        embedding_time = time.time() - embedding_start
         
         # Score the paper using APPRAISE-AI criteria
+        scoring_start = time.time()
         logger.info(f"Starting APPRAISE-AI scoring for {filename}")
         scoring_result = await scoring_service.score_paper_appraise_ai(text_content, filename)
+        scoring_time = time.time() - scoring_start
         
         # Validate that scoring_result is a dictionary
         if not isinstance(scoring_result, dict):
@@ -203,6 +258,10 @@ async def process_single_paper(file_path: str, filename: str) -> Dict[str, Any]:
             logger.warning(f"paper_analysis is not a dict for {filename}: {type(paper_analysis)}")
             paper_analysis = {}
         
+        # Calculate total processing time for this paper
+        paper_end_time = time.time()
+        paper_total_time = paper_end_time - paper_start_time
+        
         result = {
             "filename": filename,
             "embedding_id": embedding_id,
@@ -215,14 +274,23 @@ async def process_single_paper(file_path: str, filename: str) -> Dict[str, Any]:
             "percentage_score": percentage_score,
             "quality_rating": quality_rating,
             "max_possible_score": max_possible_score,
-            "processed_at": datetime.now().isoformat()
+            "processed_at": datetime.now().isoformat(),
+            "processing_times": {
+                "text_extraction_seconds": round(text_extraction_time, 2),
+                "embedding_creation_seconds": round(embedding_time, 2),
+                "scoring_analysis_seconds": round(scoring_time, 2),
+                "total_processing_seconds": round(paper_total_time, 2),
+                "total_processing_minutes": round(paper_total_time / 60, 2)
+            }
         }
         
-        logger.info(f"Successfully processed {filename}: {total_score}/{max_possible_score} ({percentage_score:.1f}%)")
+        logger.info(f"Successfully processed {filename}: {total_score}/{max_possible_score} ({percentage_score:.1f}%) in {paper_total_time:.2f} seconds")
         return result
         
     except Exception as e:
-        logger.error(f"Error processing paper {filename}: {str(e)}")
+        paper_end_time = time.time()
+        paper_total_time = paper_end_time - paper_start_time
+        logger.error(f"Error processing paper {filename} after {paper_total_time:.2f} seconds: {str(e)}")
         return {
             "filename": filename,
             "embedding_id": None,
@@ -236,6 +304,13 @@ async def process_single_paper(file_path: str, filename: str) -> Dict[str, Any]:
             "quality_rating": "Very Poor",
             "max_possible_score": 34.0,
             "processed_at": datetime.now().isoformat(),
+            "processing_times": {
+                "text_extraction_seconds": 0,
+                "embedding_creation_seconds": 0,
+                "scoring_analysis_seconds": 0,
+                "total_processing_seconds": round(paper_total_time, 2),
+                "total_processing_minutes": round(paper_total_time / 60, 2)
+            },
             "error": str(e)
         }
 
